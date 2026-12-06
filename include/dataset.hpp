@@ -34,7 +34,8 @@ public:
      */
     void add_column(const std::string &name, const Column &col);
 
-    /** @brief Предоставляет столбцы для чтения.
+    /**
+     * @brief Предоставляет столбцы для чтения.
      * @return Ссылка на таблицу имён и столбцов; её обход не сохраняет порядок CSV.
      */
     const std::unordered_map<std::string, Column> &get_columns() const
@@ -42,7 +43,8 @@ public:
         return columns_;
     }
 
-    /** @brief Возвращает число объектов.
+    /**
+     * @brief Возвращает число объектов.
      * @return Длина столбца или ноль, если столбцов нет.
      */
     std::size_t get_num_rows() const;
@@ -56,11 +58,8 @@ public:
 
     /**
      * @brief Вычисляет статистики признаков без изменения датасета.
-     *
      * @return Статистики числовых и категориальных признаков.
-     *
      * @pre Непропущенные числовые значения должны быть конечными.
-     *
      * @note Конечность чисел отдельно не проверяется.
      * Пропуски не участвуют в вычислениях.
      * Дисперсия делится на число наблюдаемых значений.
@@ -136,13 +135,16 @@ public:
      */
     std::pair<Dataset, Dataset> split(double train_ratio) const;
 
-    /** @brief Возвращает имена исходных признаков в порядке добавления.
+    /**
+     * @brief Возвращает имена исходных признаков в порядке добавления.
      * @return Копия списка имён, не имён после OneHot.
      */
     std::vector<std::string> get_feature_names() const
     {
         return feature_order_;
     }
+
+    Dataset select_rows(std::span<const std::size_t> indices) const;
 };
 
 /**
@@ -172,7 +174,13 @@ std::vector<std::string> split(
 Dataset load_dataset(
     const std::filesystem::path &filepath,
     char delimiter = ',',
-    const std::string &missing_marker = "NA");
+    const std::string &missing_marker = "NA",
+    const std::unordered_map<std::string, ColumnType> &column_types = {});
+
+void save_dataset(
+    const Dataset &dataset,
+    const std::filesystem::path &filepath,
+    char delimiter = ',');
 
 /**
  * @brief Вычисляет квантиль с линейной интерполяцией по позиции (n - 1) * p.

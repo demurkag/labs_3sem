@@ -17,6 +17,9 @@
 #include <utility>
 #include <numeric>
 #include <random>
+#include <iomanip>
+#include <limits>
+#include <locale>
 
 double quantile(std::span<const double> sorted_values, double p)
 {
@@ -220,7 +223,8 @@ std::vector<std::string> split(
 Dataset load_dataset(
     const std::filesystem::path &filepath,
     char delimiter,
-    const std::string &missing_marker)
+    const std::string &missing_marker,
+    const std::unordered_map<std::string, ColumnType> &column_types)
 {
     std::ifstream file(filepath);
 
@@ -243,6 +247,13 @@ Dataset load_dataset(
 
     auto headers = split(line, delimiter);
     std::size_t num_cols = headers.size();
+
+    if (!column_types.empty() &&
+        column_types.size() != num_cols)
+    {
+        throw std::runtime_error(
+            "Количество столбцов не соответствует схеме");
+    }
 
     if (num_cols == 0)
     {
@@ -302,20 +313,47 @@ Dataset load_dataset(
 
         bool is_numeric = true;
 
-        for (const std::string &val : raw_data)
+        if (!column_types.empty())
         {
-            if (val == missing_marker || val.empty())
+            auto it = column_types.find(col_name);
+
+            if (it == column_types.end())
             {
-                continue;
+                throw std::runtime_error(
+                    "Столбец отсутствует в схеме: " + col_name);
             }
 
-            double test = 0.0; // std::from_chars сюда запишет преобразование
-            auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), test);
-
-            if (ec != std::errc{} || ptr != val.data() + val.size()) // нулевой код ошибки и указатель на последний символ
+            if (it->second == ColumnType::Numeric)
+            {
+                is_numeric = true;
+            }
+            else
             {
                 is_numeric = false;
-                break;
+            }
+        }
+        else
+        {
+            for (const std::string &val : raw_data)
+            {
+                if (val == missing_marker || val.empty())
+                {
+                    continue;
+                }
+
+                double test = 0.0;
+
+                auto [ptr, ec] = std::from_chars(
+                    val.data(),
+                    val.data() + val.size(),
+                    test);
+
+                if (ec != std::errc{} ||
+                    ptr != val.data() + val.size())
+                {
+                    is_numeric = false;
+                    break;
+                }
             }
         }
 
@@ -365,6 +403,116 @@ Dataset load_dataset(
     }
 
     return dataset;
+}
+
+void save_dataset(
+    const Dataset &dataset,
+    const std::filesystem::path &filepath,
+    char delimiter)
+{
+    const auto names = dataset.get_feature_names();
+    const auto &columns = dataset.get_columns();
+
+    if (names.empty())
+    {
+        throw std::invalid_argument(
+            "Нельзя сохранить датасет без столбцов");
+    }
+
+    if (delimiter != ',' && delimiter != ';' && delimiter != '\t')
+    {
+        throw std::invalid_argument(
+            "Неподдерживаемый разделитель CSV");
+    }
+
+    std::ofstream file(filepath);
+
+    if (!file.is_open())
+    {
+        throw std::runtime_error(
+            "Не удалось открыть файл: " + filepath.string());
+    }
+
+    file.imbue(std::locale::classic()); // числа с точкой
+    file << std::setprecision(
+        std::numeric_limits<double>::max_digits10); // количество знаков после запятой
+
+    for (std::size_t j = 0; j < names.size(); ++j)
+    {
+        if (j != 0)
+        {
+            file << delimiter;
+        }
+
+        if (names[j].find_first_of("\"\r\n") != std::string::npos ||
+            names[j].find(delimiter) != std::string::npos)
+        {
+            throw std::runtime_error(
+                "Недопустимое имя столбца для CSV");
+        }
+
+        file << names[j];
+    }
+
+    file << '\n';
+
+    for (std::size_t i = 0; i < dataset.get_num_rows(); ++i)
+    {
+        for (std::size_t j = 0; j < names.size(); ++j)
+        {
+            if (j != 0)
+            {
+                file << delimiter;
+            }
+
+            const Column &column = columns.at(names[j]);
+
+            if (std::holds_alternative<NumericColumn>(column))
+            {
+                const auto &value =
+                    std::get<NumericColumn>(column).values[i];
+
+                if (value.has_value())
+                {
+                    if (!std::isfinite(*value))
+                    {
+                        throw std::runtime_error(
+                            "Неконечное числовое значение");
+                    }
+
+                    file << *value;
+                }
+            }
+            else
+            {
+                const auto &value =
+                    std::get<CategoricalColumn>(column).values[i];
+
+                if (value.has_value())
+                {
+                    if (value->empty() ||
+                        value->find(delimiter) != std::string::npos ||
+                        value->find_first_of("\"\r\n") != std::string::npos)
+                    {
+                        throw std::runtime_error(
+                            "Неподдерживаемое значение для CSV");
+                    }
+
+                    file << *value;
+                }
+            }
+        }
+
+        file << '\n';
+    }
+
+    file.close();
+
+    if (!file)
+    {
+        throw std::runtime_error(
+            "Ошибка записи файла: " + filepath.string());
+    }
 }
 
 void Dataset::print_summary(std::ostream &out) const
@@ -667,25 +815,60 @@ TransformedDataset Dataset::transform(
 }
 
 template <typename T>
-std::pair<T, T> split_column(
+T select_column(
     const T &source_column,
-    std::size_t train_rows,
-    const std::vector<std::size_t> &indices)
+    std::span<const std::size_t> indices)
 {
-    T train_column;
-    T test_column;
+    T selected_column;
 
-    for (std::size_t i = 0; i < train_rows; ++i)
+    selected_column.values.reserve(indices.size());
+
+    for (std::size_t index : indices)
     {
-        train_column.values.push_back(source_column.values[indices[i]]);
+        selected_column.values.push_back(
+            source_column.values[index]);
     }
 
-    for (std::size_t i = train_rows; i < indices.size(); ++i)
+    return selected_column;
+}
+
+Dataset Dataset::select_rows(
+    std::span<const std::size_t> indices) const
+{
+    Dataset result;
+
+    for (std::size_t index : indices)
     {
-        test_column.values.push_back(source_column.values[indices[i]]);
+        if (index >= get_num_rows())
+        {
+            throw std::out_of_range(
+                "Индекс строки выходит за границы датасета");
+        }
     }
 
-    return {std::move(train_column), std::move(test_column)};
+    for (const auto &name : feature_order_)
+    {
+        const Column &column = columns_.at(name);
+
+        if (std::holds_alternative<NumericColumn>(column))
+        {
+            result.add_column(
+                name,
+                select_column(
+                    std::get<NumericColumn>(column),
+                    indices));
+        }
+        else
+        {
+            result.add_column(
+                name,
+                select_column(
+                    std::get<CategoricalColumn>(column),
+                    indices));
+        }
+    }
+
+    return result;
 }
 
 std::pair<Dataset, Dataset> Dataset::split(double train_ratio) const
@@ -730,51 +913,11 @@ std::pair<Dataset, Dataset> Dataset::split(double train_ratio) const
     std::mt19937 generator(50);
     std::shuffle(indices.begin(), indices.end(), generator);
 
-    Dataset train_dataset;
-    Dataset test_dataset;
+    std::span<const std::size_t> all_indices(indices);
 
-    train_dataset.feature_order_ = feature_order_;
-    test_dataset.feature_order_ = feature_order_;
-
-    for (const auto &name : feature_order_)
-    {
-        const Column &column = columns_.at(name);
-
-        if (std::holds_alternative<NumericColumn>(column))
-        {
-            const NumericColumn &source = std::get<NumericColumn>(column);
-
-            if (source.values.size() != total_rows)
-            {
-                throw std::runtime_error(
-                    "Столбцы датасета имеют разное количество строк");
-            }
-
-            auto [train_column, test_column] = split_column(source, train_rows, indices);
-
-            train_dataset.columns_.emplace(name, std::move(train_column));
-
-            test_dataset.columns_.emplace(name, std::move(test_column));
-        }
-        else
-        {
-            const CategoricalColumn &source = std::get<CategoricalColumn>(column);
-
-            if (source.values.size() != total_rows)
-            {
-                throw std::runtime_error(
-                    "Столбцы датасета имеют разное количество строк");
-            }
-
-            auto [train_column, test_column] = split_column(source, train_rows, indices);
-
-            train_dataset.columns_.emplace(name, std::move(train_column));
-
-            test_dataset.columns_.emplace(name, std::move(test_column));
-        }
-    }
-
-    return {std::move(train_dataset), std::move(test_dataset)};
+    return {
+        select_rows(all_indices.first(train_rows)),
+        select_rows(all_indices.subspan(train_rows))}; // начиная с этого индекса
 }
 
 void print_numeric_histogram(

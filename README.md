@@ -1,11 +1,12 @@
-# Лабораторные работы №1–4. Табличные данные, пень, CART и случайный лес
+# Лабораторные работы №1–5. Данные, CART, Random Forest и эксперимент
 
 Учебный проект на C++20: загрузка и предобработка HCV-датасета (№1),
 решающий пень (№2, трек со звёздочкой), дерево CART для регрессии и
-классификации (№3, трек со звёздочкой), случайный лес (№4, трек со звёздочкой).
+классификации (№3, трек со звёздочкой), случайный лес (№4, трек со звёздочкой),
+подбор параметров и permutation feature importance (№5, трек со звёздочкой).
 Работы используют общую библиотеку
 `core`. Разделы 1–6 описывают данные и приложение №1, раздел 10 — пень,
-раздел 12 — CART и рефакторинг, раздел 13 — случайный лес.
+раздел 12 — CART и рефакторинг, раздел 13 — случайный лес, раздел 14 — эксперимент №5.
 
 ## 1. Описание датасета
 
@@ -897,9 +898,9 @@ CMake задаёт LAB4_BUILD_TYPE; резервное Unknown в исходни
 | 4 | 7.034 | 0.523 | 3.40 | 1.25 |
 
 Медиана подготовки 4.167 мс. Отчёт содержит исходные замеры, параметры,
-характеристики компьютера и команды воспроизведения. Результаты повторной
-проверки переработанного приложения находятся в
-[отдельном отчёте](docs/lab4_benchmark_repeat.md); числа запусков не смешиваются.
+характеристики компьютера и команды воспроизведения. Ранее указанный
+`docs/lab4_benchmark_repeat.md` отсутствует в текущем составе репозитория;
+приведённые выше числа относятся к исходному отчёту, а не к повторному запуску.
 Времена зависят от компьютера и фоновой нагрузки. ThreadSanitizer и сверка
 со sklearn необязательны; в обычную сборку они не включены.
 
@@ -911,3 +912,349 @@ cmake --build build-codex --target docs
 
 HTML находится в `build-codex/docs/html/index.html`. Doxygen не обязателен
 для обычной сборки; если он не установлен, цель docs сообщает об этом.
+
+## 14. Лабораторная №5*. Подбор параметров и permutation importance
+
+Основная задача — классификация HCV с пятью классами. Сравниваются глубокий
+лес без предела глубины и мелкий с глубиной 2 или 3. kNN/NW и обычный бэггинг
+для этого трека не требуются. Разделы выше сохраняют описание предыдущих работ;
+их старые демонстрационные настройки не являются протоколом эксперимента №5.
+
+### Приложения и общее ядро
+
+| Приложение | Назначение |
+|---|---|
+| `prepare_data` | Сырой CSV → сохранённые train/test, общая схема и статистики |
+| `tune_model` | Train + схема + JSON → CV всех кандидатов и лучший конкретный JSON |
+| `evaluate_model` | Новый fit на всём train, все метрики train/test, test-предсказания и опциональная importance |
+
+Все три цели связаны с библиотекой `core`. `dataset_schema` и `data_split`
+отвечают за описание данных и части, `preprocessor` — за обученные преобразования,
+`model_config` — за JSON и настройки, `model_factory` — за создание новой модели,
+`metrics`, `validation`, `search`, `evaluation`, `feature_importance` — за свои
+операции. `validation` и итоговая оценка используют общие `train_model` и
+`predict_model`; `TrainedModel` хранит предобработку по значению и модель через
+`unique_ptr<IModel>`. Рабочие реализации ML не заменяются сторонней библиотекой.
+
+Ядро не зависит от cxxopts, CLI или Qt. Модели принимают матрицы и параметры,
+не читают JSON и не знают путей файлов. Сохранены `IModel`, `IRegressor`,
+`IClassifier`; распознавание моделей через dynamic_cast/typeid не используется.
+Qt-приложения в проекте пока нет. Функции вычислений №5 возвращают результаты
+или исключения; печатает CLI. В `dataset.cpp` остаются явные функции печати
+исторического приложения №1, которые в расчётном пути №5 не вызываются.
+
+### Зависимости, сборка и тесты
+
+Нужны CMake 3.20+, компилятор C++20 с `std::format` и `std::jthread`, системные
+потоки. Проверено в WSL: GCC 13.3.0, CMake 3.28.3. Заголовки cxxopts и
+nlohmann/json уже находятся в `third_party/`; скачивание при сборке не нужно.
+Doxygen необязателен для обычной сборки. Для модульных тестов и дополнительной
+проверки сохранённых экспериментов Python не требуется: обе проверки написаны на C++20.
+Python 3 со стандартной библиотекой используется только в приведённом ниже
+примере восстановления синтетического CSV регрессии.
+
+Из корня проекта в WSL:
+
+```bash
+cd /mnt/c/VSCode/labs_3sem
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build -j4
+ctest --test-dir build --output-on-failure
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
+cmake --build build-release -j4
+ctest --test-dir build-release --output-on-failure
+```
+
+Используются `-Wall -Wextra`, ASan/UBSan в Debug и `-UNDEBUG` для всех пяти
+тестовых целей GNU/Clang, включая Release. Старые четыре набора сохранены;
+проверки №5 объединены в `tests/test_lab5.cpp`, цель `test_lab5`, CTest `lab5`.
+В одном файле функции сгруппированы по данным/предобработке, подбору и итоговой оценке.
+При запуске через CTest тест пишет свои временные артефакты в уникальный
+каталог внутри каталога сборки. Локальный HCV для обычного CTest не требуется.
+Подробное покрытие и пределы проверки: [протокол](docs/lab5_validation.md).
+
+### Исходные данные и восстановление
+
+Источник HCV указан в разделе 1: [страница UCI](https://archive.ics.uci.edu/dataset/571/hcv+data).
+При отсутствии `data/data.csv` скачать архив кнопкой Download на этой странице,
+извлечь `hcvdat0.csv` и сохранить его копию как `data/data.csv`.
+Исходный порядок строк, значения и маркеры `NA` сохранить. Пустое имя первого
+столбца загрузчик заменяет на `id`. Разбиение №5 воспроизводится с seed 42,
+test_size=0.2, task=classification, target=Category, exclude=id.
+Данные `data/` исключены из Git; не полагаться на наличие train/test после клонирования.
+
+В отличие от бинарной числовой матрицы №1, №5 сохраняет исходные данные как CSV
+со схемой JSON. `data/schema.json` хранит `task`, `target`, `classes`,
+`feature_names` и упорядоченный список `columns` с `name/type`.
+Типы — `numeric` и `categorical`; они принудительно применяются к обоим CSV.
+Поэтому числоподобные категории и полностью пропущенный столбец не меняют тип.
+Коды классов — индексы в общем отсортированном `classes`, не независимые коды
+первого появления в каждой части. Это отличается от старой демонстрации №3.
+
+В подготовленном CSV пропуск — пустое поле; числам отводится `max_digits10`
+при classic locale. Строка `NA` в категориальном столбце подготовленного CSV
+сохраняется как значение. Формат ограничен: нет запятых, кавычек и переводов
+строк внутри значений; пустая строковая категория неотличима от пропуска и
+отвергается при записи. Это не полноценный RFC CSV-парсер.
+Статистики `dataset_stats.json` содержат `all/train/test` и `split` с размерами,
+seed, долей test, признаком стратификации и исходными индексами.
+Они предназначены для отчёта; алгоритмы не берут из этого файла медианы.
+Отклик не должен содержать пропуски; в регрессии он числовой и конечный.
+Неизвестная метка классификации, отсутствующая в сохранённой схеме, вызывает
+ошибку и не расширяет список классов.
+
+### Предобработка
+
+Фактический `configs/preprocessing.json`:
+
+```json
+{
+  "numeric": {"imputation": "median", "scaling": "none"},
+  "categorical": {"imputation": "missing_token", "encoding": "onehot"}
+}
+```
+
+Допустимы imputation `mean/median/zero`, scaling `none/minmax/standard/robust`,
+encoding `onehot/ordinal`. Категориальная импутация — только `missing_token`.
+Настройки не подбираются в сетке. `fit` вычисляет статистики по исходным
+наблюдаемым значениям своего train; `transform` использует их без переобучения.
+Target и исключённые столбцы не входят в признаки; строки не переставляются.
+
+Полностью пропущенный числовой столбец заполняется нулём. У масштабирования
+с нулевым знаменателем результат нулевой; `none` сохраняет наблюдаемые числа.
+Пропущенная категория заменяется `__MISSING__` (это зарезервированная строка).
+Она включается в словарь только при наличии пропусков на fit. Полностью
+пропущенный категориальный train-столбец имеет только этот токен.
+Неизвестная категория даёт нулевой one-hot блок, в ordinal — код 0, который
+совпадает с кодом первой известной категории. Словарь сортируется
+лексикографически, имена one-hot — `<имя>_<категория>`. Словарь и порядок
+столбцов test/validation не расширяют. Если на fit пропусков категории не было,
+новый пропуск обрабатывается как неизвестный токен.
+
+### JSON моделей и поиска
+
+Конкретный JSON содержит `task`, `scoring`, `model.type="random_forest"` и
+`model.params`. Task — `classification/regression`; scoring —
+`mse/mae/r2/accuracy/precision/recall/f1`. Последние три — macro по всем классам
+схемы. MSE/MAE минимизируются, остальные максимизируются.
+В конкретном конфиге не допускаются `cv` и `search`.
+Метрики требуют непустых конечных входов одинаковой длины. Для R² нужно
+минимум два объекта; значение может быть отрицательным. При постоянном
+отклике R² равен 1 для точного прогноза и 0 иначе. Нулевой знаменатель
+поклассовых precision/recall/F1 даёт 0; отсутствующие в предсказании классы
+схемы остаются в macro-среднем.
+
+| params | Формат |
+|---|---|
+| n_estimators, n_jobs | Целое >=1 |
+| bootstrap | JSON boolean |
+| max_samples | null или целое >=1, не больше размера train данного fit; при bootstrap=false только null |
+| max_features | `"all"`, `"sqrt"` или целое от 1 до числа преобразованных признаков |
+| max_depth | null или целое >=1 |
+| min_samples_split / min_samples_leaf | Целые >=2 / >=1, по различным исходным индексам |
+| random_state | Целое uint32, включая 0 |
+
+Значения по умолчанию типизированного `RandomForestParams`: 100 деревьев,
+bootstrap=true, max_samples=null, max_features=all, max_depth=null,
+min_samples_split=2, min_samples_leaf=1, random_state=0, n_jobs=1.
+Фабрика передаёт явный params; особый Sqrt конструктора классификатора без
+аргументов здесь автоматически не включается. Рабочие конфиги все значения
+фиксируют явно; при сохранении лучшего JSON существенные defaults записываются.
+
+Пример конкретного конфига — выбранный глубокий лес классификации:
+
+```json
+{
+  "task": "classification",
+  "scoring": "f1",
+  "model": {
+    "type": "random_forest",
+    "params": {
+      "n_estimators": 10, "bootstrap": true, "max_samples": null,
+      "max_features": "sqrt", "max_depth": null,
+      "min_samples_split": 2, "min_samples_leaf": 1,
+      "random_state": 42, "n_jobs": 2
+    }
+  }
+}
+```
+
+Поисковый конфиг дополнительно содержит `cv.n_splits`, `cv.random_state`,
+`search.method="grid"`, `search.parameters`. Имена параметров известны явно;
+неизвестные имена — ошибка. Полные примеры —
+[поиск глубокого](configs/search_deep_forest.json) и
+[поиск мелкого](configs/search_shallow_forest.json) леса;
+для второй задачи — [deep](configs/regression_smoke/deep.json) и
+[shallow](configs/regression_smoke/shallow.json).
+Три формы задания множества:
+
+```json
+{"values": [5, 10]}
+```
+
+```json
+{"start": 3, "stop": 7, "step": 2}
+```
+
+```json
+{"start": 0.1, "stop": 10.0, "count": 3, "scale": "log"}
+```
+
+Вторая форма включает значения до stop с положительным целым step.
+Третья даёт ровно count>=2 точек, включая обе границы; scale `linear/log`,
+для log границы положительны. Во всех случаях start<=stop, числа конечны;
+смешивать формы нельзя. RF не имеет дробных параметров: вещественные диапазоны
+проверяются отдельно как генератор, их нельзя подставить в n_estimators и т.п.
+Поддерживается grid, random search не реализован и условием не обязателен.
+Порядок параметров — std::map, значения сохраняют порядок описания.
+
+Перед обучением CLI показывает число кандидатов и fit. Фолды одни для всего
+поиска; одинаковые train и cv seed воспроизводят их между семействами.
+Допускается `2 <= n_splits <= n_train`; в классификации каждый класс train
+должен содержать не меньше `n_splits` объектов. Для scoring=r2 в каждой
+validation-части нужно минимум два объекта. Новые предобработка и модель
+создаются для каждой пары «кандидат × фолд».
+Недопустимый по размерам кандидат помечается с причиной и не участвует в выборе;
+частичного среднего нет. При ничьей берётся первый, при отсутствии допустимых
+кандидатов — ошибка. Ошибки файлов и неизвестные параметры не скрываются.
+Вместе с best.json сохраняются копии `<stem>_search.json` и
+`<stem>_preprocessing.json`; split остаётся в dataset_stats.json.
+
+### Полный воспроизводимый запуск HCV
+
+Команды ниже записывают новый эксперимент в отдельный каталог и не затрагивают
+исходные `data/train.csv`, `data/test.csv` и `results/*_forest*`.
+У всех трёх программ есть `--help`; аргумент `--schema` обязателен у tune/evaluate.
+Успех возвращает код 0; ошибка аргументов, файлов или вычислений — ненулевой
+код с сообщением приложения. Ядро передаёт ошибки исключениями.
+
+```bash
+RUN="results/reproduce_lab5_$(date +%Y%m%d_%H%M%S)"
+mkdir -p "$RUN"
+./build-release/prepare_data \
+  --input data/data.csv --target Category --task classification --exclude id \
+  --train-output "$RUN/train.csv" --test-output "$RUN/test.csv" \
+  --schema-output "$RUN/schema.json" --stats-output "$RUN/dataset_stats.json" \
+  --test-size 0.2 --random-state 42
+
+for family in deep shallow; do
+  ./build-release/tune_model \
+    --train "$RUN/train.csv" --schema "$RUN/schema.json" \
+    --preprocessing-config configs/preprocessing.json \
+    --config "configs/search_${family}_forest.json" \
+    --results-output "$RUN/${family}_forest_search.csv" \
+    --best-config-output "$RUN/best_${family}_forest.json"
+
+  ./build-release/evaluate_model \
+    --train "$RUN/train.csv" --test "$RUN/test.csv" --schema "$RUN/schema.json" \
+    --preprocessing-config "$RUN/best_${family}_forest_preprocessing.json" \
+    --model-config "$RUN/best_${family}_forest.json" \
+    --metrics-output "$RUN/${family}_forest_metrics.csv" \
+    --predictions-output "$RUN/${family}_forest_predictions.csv" \
+    --feature-importance --importance-repeats 5 --importance-random-state 123 \
+    --importance-output "$RUN/${family}_forest_importance.csv"
+done
+```
+
+Флаг `--feature-importance` включает перестановки; `--importance-output`
+тогда обязателен. Defaults числа повторов и seed — 5 и 123, в командах они
+зафиксированы явно. Importance работает с обученными объектами без fit и
+с тем же scoring, что в конкретном JSON. Baseline считается один раз; каждый
+повтор — с исходного test. Категории и пропуски переставляются целиком в
+исходном столбце; one-hot применяется после перестановки с прежним словарём.
+Для максимизируемой метрики записывается baseline−score, для минимизируемой —
+score−baseline. Population std, сортировка mean по убыванию, отрицательные
+значения сохраняются. После просмотра test настройки не менять.
+
+Результаты исходного запуска: CV F1 глубокого 0.667948±0.114394, мелкого
+0.509786±0.144078; test F1 0.421654 и 0.455425. Это разные оценки и они
+не устанавливают универсального победителя. Все метрики и ограничения —
+в [отчёте](docs/report.md).
+
+### Сохранённые таблицы
+
+- `*_search.csv`: candidate_id, все параметры, fold_1…fold_k, mean, stddev,
+  valid, invalid_reason. При недопустимости итоговое среднее отсутствует.
+- `*_metrics.csv`: `metric,train,test`, все метрики задачи.
+- `*_predictions.csv`: `row_index,y_true,y_pred`; row_index — индекс с нуля
+  внутри сохранённого test. Исходный индекс восстанавливается через
+  `dataset_stats.json → split.test_indices[row_index]`. Коды классов из schema.
+- `*_importance.csv`: `feature,mean_importance,stddev`; имена исходных признаков.
+
+### Регрессионная проверка
+
+Исходный `data/regression_smoke/source.csv` содержит 24 объекта. Для i=0…23:
+x1=i, x2=(i*7)%11, group=A для чётных i и B для нечётных;
+target=3*x1+2*x2+(5, если group=A; иначе 0). Train/test=18/6,
+test_size=0.25, split seed=42, CV seed=17, два фолда, scoring=mse.
+Студентка уже выполнила запуск; агент проверил сохранённые артефакты без
+повторного обучения регрессии. `data/` не входит в Git, поэтому для отдельного
+воспроизведения CSV можно восстановить по формуле в новом каталоге результатов.
+Если исходный CSV уже есть, допустимо использовать его с теми же настройками.
+Следующие команды документируют восстановление и запуск; повторные результаты
+сохраняются отдельно:
+
+```bash
+REG="results/reproduce_regression_$(date +%Y%m%d_%H%M%S)"
+mkdir -p "$REG"
+python3 - "$REG/source.csv" <<'PY'
+import csv
+import sys
+
+with open(sys.argv[1], "w", encoding="utf-8", newline="") as output:
+    writer = csv.writer(output)
+    writer.writerow(["x1", "x2", "group", "target"])
+    for i in range(24):
+        x2 = (i * 7) % 11
+        group = "A" if i % 2 == 0 else "B"
+        target = 3 * i + 2 * x2 + (5 if group == "A" else 0)
+        writer.writerow([i, x2, group, target])
+PY
+./build-release/prepare_data \
+  --input "$REG/source.csv" --target target --task regression \
+  --train-output "$REG/train.csv" --test-output "$REG/test.csv" \
+  --schema-output "$REG/schema.json" --stats-output "$REG/dataset_stats.json" \
+  --test-size 0.25 --random-state 42
+for family in deep shallow; do
+  ./build-release/tune_model \
+    --train "$REG/train.csv" --schema "$REG/schema.json" \
+    --preprocessing-config configs/preprocessing.json \
+    --config "configs/regression_smoke/${family}.json" \
+    --results-output "$REG/${family}_search.csv" \
+    --best-config-output "$REG/best_${family}.json"
+  ./build-release/evaluate_model \
+    --train "$REG/train.csv" --test "$REG/test.csv" --schema "$REG/schema.json" \
+    --preprocessing-config "$REG/best_${family}_preprocessing.json" \
+    --model-config "$REG/best_${family}.json" \
+    --metrics-output "$REG/${family}_metrics.csv" \
+    --predictions-output "$REG/${family}_predictions.csv" \
+    --feature-importance --importance-repeats 5 --importance-random-state 123 \
+    --importance-output "$REG/${family}_importance.csv"
+done
+```
+
+Фактические test MSE: 200.000000 и 288.220082; MAE: 12.666667 и 15.451852;
+R²: 0.652308 и 0.498941 для глубокого и мелкого леса соответственно.
+Малый объём предназначен для проверки полного пути, не для выбора семейства.
+
+### Отчёт, проверки и журнал
+
+[Отчёт](docs/report.md) содержит первоначальные выводы агента и незаполненный
+самостоятельный комментарий студентки. [Журнал №5](docs/agent_log/lab_5.md)
+отражает вклад текущего и предыдущего диалогов; [правила №5](docs/agent_rules/lab_5.md)
+сохраняют самостоятельность предметных частей. [Протокол проверки](docs/lab5_validation.md)
+описывает сборки, тесты и ограничения наблюдаемости.
+
+Дополнительная read-only проверка сохранённых артефактов на C++20:
+
+```bash
+(cd build-release && ./test_lab5 --artifacts ..)
+```
+
+Этот режим того же тестового приложения требует исходные `data/`, `configs/`
+и `results/`, читает CSV/JSON через существующее ядро и проверяет неизменность
+файлов побайтовым сравнением до/после. Он не обучает модели и не запускает
+регрессионный эксперимент. Бывший Python-сценарий удалён после проверки C++-замены.
+RNG-воспроизводимость обещается только в одном
+окружении: совпадение числовых seed между стандартными библиотеками C++
+или с Python/sklearn не означает совпадения выборок и перестановок.

@@ -59,3 +59,15 @@ enum class SplitCriterion
     /** @brief Классификация: взвешенная нечистота Gini, в листьях наиболее частые метки. */
     Gini
 };
+
+enum class ColumnType
+{
+    Numeric,
+    Categorical
+};
+
+enum class Task
+{
+    Classification,
+    Regression
+};

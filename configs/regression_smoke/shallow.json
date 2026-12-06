@@ -1,0 +1,39 @@
+{
+    "task": "regression",
+    "scoring": "mse",
+    "model": {
+        "type": "random_forest",
+        "params": {
+            "n_estimators": 3,
+            "max_depth": 2,
+            "max_features": "sqrt",
+            "max_samples": null,
+            "min_samples_split": 2,
+            "min_samples_leaf": 1,
+            "bootstrap": true,
+            "random_state": 42,
+            "n_jobs": 2
+        }
+    },
+    "cv": {
+        "n_splits": 2,
+        "random_state": 17
+    },
+    "search": {
+        "method": "grid",
+        "parameters": {
+            "n_estimators": {
+                "values": [
+                    3,
+                    5
+                ]
+            },
+            "max_depth": {
+                "values": [
+                    2,
+                    3
+                ]
+            }
+        }
+    }
+}

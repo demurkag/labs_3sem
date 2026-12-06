@@ -18,11 +18,23 @@ add_library(core STATIC
     src/cart_regressor.cpp
     src/random_forest_regressor.cpp
     src/random_forest_classifier.cpp
+    src/dataset_schema.cpp
+    src/data_split.cpp
+    src/preprocessor.cpp
+    src/metrics.cpp
+    src/model_factory.cpp
+    src/model_config.cpp
+    src/validation.cpp
+    src/search.cpp
+    src/evaluation.cpp
+    src/feature_importance.cpp
 )
 
 target_include_directories(core
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
 
 target_compile_options(core PRIVATE -Wall -Wextra)
@@ -73,6 +85,49 @@ add_custom_target(run_lab4
     VERBATIM
 )
 
+# Лабораторная №5
+add_executable(prepare_data
+    src/prepare_data_main.cpp
+)
+
+target_link_libraries(prepare_data PRIVATE core)
+
+target_compile_options(prepare_data PRIVATE -Wall -Wextra)
+
+target_include_directories(prepare_data PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+)
+
+add_executable(tune_model
+    src/tune_model_main.cpp
+)
+
+target_link_libraries(tune_model PRIVATE core)
+
+target_include_directories(tune_model PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+)
+
+target_compile_options(tune_model PRIVATE
+    -Wall
+    -Wextra
+)
+
+add_executable(evaluate_model
+    src/evaluate_model_main.cpp
+)
+
+target_link_libraries(evaluate_model PRIVATE core)
+
+target_include_directories(evaluate_model PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+)
+
+target_compile_options(evaluate_model PRIVATE
+    -Wall
+    -Wextra
+)
+
 # Тесты
 add_executable(tests
     tests/tests.cpp
@@ -93,15 +148,21 @@ add_executable(test_random_forest tests/test_random_forest.cpp)
 target_link_libraries(test_random_forest PRIVATE core)
 target_compile_options(test_random_forest PRIVATE -Wall -Wextra)
 
+add_executable(test_lab5 tests/test_lab5.cpp)
+target_link_libraries(test_lab5 PRIVATE core)
+target_compile_options(test_lab5 PRIVATE -Wall -Wextra)
+target_include_directories(test_lab5 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(tests PRIVATE -UNDEBUG)
     target_compile_options(test_decision_stump PRIVATE -UNDEBUG)
     target_compile_options(test_cart PRIVATE -UNDEBUG)
     target_compile_options(test_random_forest PRIVATE -UNDEBUG)
+    target_compile_options(test_lab5 PRIVATE -UNDEBUG)
 endif()
 
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-    foreach(target core app lab2 lab2_gini lab2_variance lab3 lab4 tests test_decision_stump test_cart test_random_forest)
+    foreach(target core app lab2 lab2_gini lab2_variance lab3 lab4 tests test_decision_stump test_cart test_random_forest prepare_data tune_model evaluate_model test_lab5)
         target_compile_options(${target} PRIVATE
             -fsanitize=address,undefined
             -fno-omit-frame-pointer
@@ -117,6 +178,7 @@ add_test(NAME unit COMMAND tests)
 add_test(NAME decision_stump COMMAND test_decision_stump)
 add_test(NAME cart COMMAND test_cart)
 add_test(NAME random_forest COMMAND test_random_forest)
+add_test(NAME lab5 COMMAND test_lab5)
 
 # Документация не входит в обычную сборку и не требует Graphviz.
 find_package(Doxygen QUIET)
