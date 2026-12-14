@@ -28,6 +28,8 @@ add_library(core STATIC
     src/search.cpp
     src/evaluation.cpp
     src/feature_importance.cpp
+    src/activation.cpp
+    src/dense_layer.cpp
 )
 
 target_include_directories(core
