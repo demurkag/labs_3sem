@@ -1,0 +1,10 @@
+{
+    "numeric": {
+        "imputation": "median",
+        "scaling": "standard"
+    },
+    "categorical": {
+        "imputation": "missing_token",
+        "encoding": "onehot"
+    }
+}

@@ -6,6 +6,7 @@
 #include <iomanip>
 #include <limits>
 #include <locale>
+#include <cmath>
 
 namespace
 {
@@ -34,6 +35,76 @@ namespace
         }
 
         return "";
+    }
+
+    std::string check_candidate(const MLPParams &params)
+    {
+        if (params.hidden_layers == 0)
+        {
+            return "Количество скрытых слоёв должно быть положительным";
+        }
+
+        if (params.hidden_width == 0)
+        {
+            return "Ширина скрытых слоёв должна быть положительной";
+        }
+
+        if (params.epochs == 0)
+        {
+            return "Количество эпох должно быть положительным";
+        }
+
+        if (!std::isfinite(params.learning_rate) ||
+            params.learning_rate <= 0.0)
+        {
+            return "Недопустимое значение learning_rate";
+        }
+
+        if (!std::isfinite(params.rho) ||
+            params.rho < 0.0 ||
+            params.rho >= 1.0)
+        {
+            return "Недопустимое значение rho";
+        }
+
+        if (!std::isfinite(params.epsilon) ||
+            params.epsilon <= 0.0)
+        {
+            return "Недопустимое значение epsilon";
+        }
+
+        if (params.activation != Activation::ReLU &&
+            params.activation != Activation::Sigmoid &&
+            params.activation != Activation::Tanh)
+        {
+            return "Недопустимая функция активации";
+        }
+
+        return "";
+    }
+
+    std::string check_candidate(
+        const ModelParams &params,
+        std::size_t num_rows,
+        std::size_t num_features)
+    {
+        if (const auto *rf =
+                std::get_if<RandomForestParams>(&params))
+        {
+            return check_candidate(
+                *rf,
+                num_rows,
+                num_features);
+        }
+
+        if (const auto *mlp =
+                std::get_if<MLPParams>(&params))
+        {
+            return check_candidate(*mlp);
+        }
+
+        throw std::logic_error(
+            "Недопустимое состояние параметров модели");
     }
 }
 

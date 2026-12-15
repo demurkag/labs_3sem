@@ -1,6 +1,7 @@
 #include "validation.hpp"
 #include "evaluation.hpp"
 #include "metrics.hpp"
+#include "numerical_divergence.hpp"
 
 #include <cmath>
 #include <numeric>
@@ -77,12 +78,26 @@ CVResult cross_validate(
                 predictions,
                 schema.classes.size());
 
+            if (!std::isfinite(score))
+            {
+                throw NumericalDivergence(
+                    "Получено неконечное значение метрики");
+            }
+
             result.fold_scores.push_back(score);
         }
         catch (const InvalidCandidate &e)
         {
             result.invalid_reason =
                 "Fold " + std::to_string(i + 1) + ": " + e.what();
+
+            return result;
+        }
+        catch (const NumericalDivergence &e)
+        {
+            result.invalid_reason =
+                "Fold " + std::to_string(i + 1) +
+                ": Численная расходимость: " + e.what();
 
             return result;
         }

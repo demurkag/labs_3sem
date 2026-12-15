@@ -18,6 +18,8 @@ struct LayerGradients
     std::vector<double> input;
 };
 
+class RMSprop;
+
 /**
  * @brief Полносвязный слой нейронной сети.
  */
@@ -62,4 +64,13 @@ public:
         std::span<const double> input,
         std::span<const double> output,
         std::span<const double> output_gradients) const;
+
+    /**
+     * @brief Обновляет параметры слоя с помощью RMSprop.
+     * @param gradients Градиенты параметров слоя.
+     * @param optimizer Оптимизатор слоя.
+     */
+    void apply_gradients(
+        const LayerGradients &gradients,
+        RMSprop &optimizer);
 };

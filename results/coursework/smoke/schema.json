@@ -1,0 +1,28 @@
+{
+    "classes": [],
+    "columns": [
+        {
+            "name": "x1",
+            "type": "numeric"
+        },
+        {
+            "name": "x2",
+            "type": "numeric"
+        },
+        {
+            "name": "group",
+            "type": "categorical"
+        },
+        {
+            "name": "target",
+            "type": "numeric"
+        }
+    ],
+    "feature_names": [
+        "x1",
+        "x2",
+        "group"
+    ],
+    "target": "target",
+    "task": "regression"
+}

@@ -1,0 +1,17 @@
+{
+    "model": {
+        "params": {
+            "activation": "tanh",
+            "epochs": 800,
+            "epsilon": 1e-08,
+            "hidden_layers": 2,
+            "hidden_width": 64,
+            "learning_rate": 0.001,
+            "random_state": 42,
+            "rho": 0.9
+        },
+        "type": "mlp"
+    },
+    "scoring": "mse",
+    "task": "regression"
+}

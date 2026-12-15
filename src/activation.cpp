@@ -48,3 +48,24 @@ double activation_derivative_from_output(
     }
     throw std::invalid_argument("Неизвестная функция активации");
 }
+
+std::string activation_to_string(Activation activation)
+{
+    switch (activation)
+    {
+    case Activation::ReLU:
+        return "relu";
+
+    case Activation::Sigmoid:
+        return "sigmoid";
+
+    case Activation::Tanh:
+        return "tanh";
+
+    case Activation::Linear:
+        return "linear";
+    }
+
+    throw std::invalid_argument(
+        "Неизвестная функция активации");
+}

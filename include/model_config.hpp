@@ -3,6 +3,7 @@
 #include "enums.hpp"
 #include "metrics.hpp"
 #include "random_forest_params.hpp"
+#include "mlp_params.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -11,12 +12,14 @@
 #include <variant>
 #include <vector>
 
+using ModelParams = std::variant<RandomForestParams, MLPParams>;
+
 struct ModelConfig
 {
     Task task = Task::Classification;
     Metric scoring = Metric::F1;
 
-    RandomForestParams params;
+    ModelParams params = RandomForestParams{};
 };
 
 using SearchValue = std::variant<

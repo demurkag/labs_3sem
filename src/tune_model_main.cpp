@@ -60,7 +60,7 @@ int main(int argc, char **argv)
     {
         cxxopts::Options options(
             "tune_model",
-            "Подбор гиперпараметров случайного леса");
+            "Подбор гиперпараметров модели");
 
         options.add_options()("train",
                               "Обучающая выборка",

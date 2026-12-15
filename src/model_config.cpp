@@ -44,6 +44,26 @@ namespace
         return static_cast<std::size_t>(number);
     }
 
+    double read_real(
+        const json &value,
+        const std::string &name)
+    {
+        if (!value.is_number())
+        {
+            throw std::invalid_argument(
+                "Параметр должен быть числом: " + name);
+        }
+
+        const double number = value.get<double>();
+
+        if (!std::isfinite(number))
+        {
+            throw std::invalid_argument(
+                "Неконечное значение параметра: " + name);
+        }
+        return number;
+    }
+
     void apply_param(
         RandomForestParams &params,
         const std::string &name,
@@ -119,6 +139,96 @@ namespace
         }
     }
 
+    void apply_param(
+        MLPParams &params,
+        const std::string &name,
+        const json &value)
+    {
+        if (name == "hidden_layers")
+        {
+            params.hidden_layers = read_size(value, name);
+        }
+        else if (name == "hidden_width")
+        {
+            params.hidden_width = read_size(value, name);
+        }
+        else if (name == "epochs")
+        {
+            params.epochs = read_size(value, name);
+        }
+        else if (name == "learning_rate")
+        {
+            params.learning_rate = read_real(value, name);
+        }
+        else if (name == "rho")
+        {
+            params.rho = read_real(value, name);
+        }
+        else if (name == "epsilon")
+        {
+            params.epsilon = read_real(value, name);
+        }
+        else if (name == "random_state")
+        {
+            const auto seed = read_size(value, name, 0);
+
+            if (seed > std::numeric_limits<std::uint32_t>::max())
+            {
+                throw std::invalid_argument(
+                    "Слишком большое значение random_state");
+            }
+
+            params.random_state = static_cast<std::uint32_t>(seed);
+        }
+        else if (name == "activation")
+        {
+            const auto activation = value.get<std::string>();
+
+            if (activation == "relu")
+            {
+                params.activation = Activation::ReLU;
+            }
+            else if (activation == "sigmoid")
+            {
+                params.activation = Activation::Sigmoid;
+            }
+            else if (activation == "tanh")
+            {
+                params.activation = Activation::Tanh;
+            }
+            else
+            {
+                throw std::invalid_argument(
+                    "Неизвестная функция активации: " + activation);
+            }
+        }
+        else
+        {
+            throw std::invalid_argument(
+                "Неизвестный параметр модели: " + name);
+        }
+    }
+
+    void apply_param(
+        ModelParams &params,
+        const std::string &name,
+        const json &value)
+    {
+        if (auto *rf = std::get_if<RandomForestParams>(&params))
+        {
+            apply_param(*rf, name, value);
+        }
+        else if (auto *mlp = std::get_if<MLPParams>(&params))
+        {
+            apply_param(*mlp, name, value);
+        }
+        else
+        {
+            throw std::logic_error(
+                "Недопустимое состояние параметров модели");
+        }
+    }
+
     ModelConfig model_from_json(const json &j)
     {
         ModelConfig config;
@@ -130,11 +240,26 @@ namespace
         validate_metric(config.scoring, config.task);
 
         const auto &model = j.at("model");
+        const auto type = model.at("type").get<std::string>();
 
-        if (model.at("type").get<std::string>() != "random_forest")
+        if (type == "random_forest")
+        {
+            config.params = RandomForestParams{};
+        }
+        else if (type == "mlp")
+        {
+            if (config.task != Task::Regression)
+            {
+                throw std::invalid_argument(
+                    "MLP поддерживает только задачи регрессии");
+            }
+
+            config.params = MLPParams{};
+        }
+        else
         {
             throw std::invalid_argument(
-                "Неподдерживаемый тип модели");
+                "Неподдерживаемый тип модели: " + type);
         }
 
         const auto &params = model.at("params");
@@ -155,49 +280,71 @@ namespace
 
     json model_to_json(const ModelConfig &config)
     {
-        const auto &p = config.params;
-
-        json params;
-
-        params["n_estimators"] = p.n_estimators;
-        params["bootstrap"] = p.bootstrap;
-        params["min_samples_split"] = p.min_samples_split;
-        params["min_samples_leaf"] = p.min_samples_leaf;
-        params["random_state"] = p.random_state;
-        params["n_jobs"] = p.n_jobs;
-
-        params["max_depth"] = p.max_depth.has_value()
-                                  ? json(*p.max_depth)
-                                  : json(nullptr);
-
-        params["max_samples"] = p.max_samples.has_value()
-                                    ? json(*p.max_samples)
-                                    : json(nullptr);
-
-        switch (p.max_features.mode)
-        {
-        case FeatureMode::All:
-            params["max_features"] = "all";
-            break;
-
-        case FeatureMode::Sqrt:
-            params["max_features"] = "sqrt";
-            break;
-
-        case FeatureMode::Count:
-            params["max_features"] = p.max_features.count;
-            break;
-
-        default:
-            throw std::invalid_argument(
-                "Неизвестный режим max_features");
-        }
-
         json j;
+        json params;
 
         j["task"] = task_to_string(config.task);
         j["scoring"] = metric_to_string(config.scoring);
-        j["model"]["type"] = "random_forest";
+
+        if (const auto *p =
+                std::get_if<RandomForestParams>(&config.params))
+        {
+            j["model"]["type"] = "random_forest";
+
+            params["n_estimators"] = p->n_estimators;
+            params["bootstrap"] = p->bootstrap;
+            params["min_samples_split"] = p->min_samples_split;
+            params["min_samples_leaf"] = p->min_samples_leaf;
+            params["random_state"] = p->random_state;
+            params["n_jobs"] = p->n_jobs;
+
+            params["max_depth"] = p->max_depth.has_value()
+                                      ? json(*p->max_depth)
+                                      : json(nullptr);
+
+            params["max_samples"] = p->max_samples.has_value()
+                                        ? json(*p->max_samples)
+                                        : json(nullptr);
+
+            switch (p->max_features.mode)
+            {
+            case FeatureMode::All:
+                params["max_features"] = "all";
+                break;
+
+            case FeatureMode::Sqrt:
+                params["max_features"] = "sqrt";
+                break;
+
+            case FeatureMode::Count:
+                params["max_features"] = p->max_features.count;
+                break;
+
+            default:
+                throw std::invalid_argument(
+                    "Неизвестный режим max_features");
+            }
+        }
+        else if (const auto *p =
+                     std::get_if<MLPParams>(&config.params))
+        {
+            j["model"]["type"] = "mlp";
+
+            params["hidden_layers"] = p->hidden_layers;
+            params["hidden_width"] = p->hidden_width;
+            params["activation"] = activation_to_string(p->activation);
+            params["epochs"] = p->epochs;
+            params["learning_rate"] = p->learning_rate;
+            params["rho"] = p->rho;
+            params["epsilon"] = p->epsilon;
+            params["random_state"] = p->random_state;
+        }
+        else
+        {
+            throw std::logic_error(
+                "Недопустимое состояние параметров модели");
+        }
+
         j["model"]["params"] = std::move(params);
 
         return j;

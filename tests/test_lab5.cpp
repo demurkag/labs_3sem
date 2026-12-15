@@ -2,6 +2,8 @@
 #include "feature_importance.hpp"
 #include "search.hpp"
 #include "json.hpp"
+#include "mlp_regressor.hpp"
+#include "numerical_divergence.hpp"
 
 #include <algorithm>
 #include <array>
@@ -21,6 +23,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #ifdef NDEBUG
@@ -135,10 +138,11 @@ namespace
         ModelConfig config;
         config.task = task;
         config.scoring = task == Task::Regression ? Metric::MSE : Metric::F1;
-        config.params.n_estimators = 2;
-        config.params.bootstrap = false;
-        config.params.random_state = 42;
-        config.params.n_jobs = 2;
+        auto &params = std::get<RandomForestParams>(config.params);
+        params.n_estimators = 2;
+        params.bootstrap = false;
+        params.random_state = 42;
+        params.n_jobs = 2;
         return config;
     }
 
@@ -379,9 +383,10 @@ namespace
         std::set<std::pair<std::size_t, std::size_t>> combinations;
         for (const auto &candidate : candidates)
         {
-            combinations.emplace(candidate.params.n_estimators, candidate.params.min_samples_leaf);
-            assert(candidate.params.random_state == 123 && candidate.params.n_jobs == 2);
-            assert(!candidate.params.bootstrap && !candidate.params.max_depth);
+            const auto &params = std::get<RandomForestParams>(candidate.params);
+            combinations.emplace(params.n_estimators, params.min_samples_leaf);
+            assert(params.random_state == 123 && params.n_jobs == 2);
+            assert(!params.bootstrap && !params.max_depth);
         }
         assert((combinations == std::set<std::pair<std::size_t, std::size_t>>{{2, 1}, {4, 1}, {2, 3}, {4, 3}}));
         // Вещественные множества проверяются отдельно от целочисленных RF-параметров.
@@ -424,10 +429,11 @@ namespace
             save_model_config(model_config, dir / "model.json");
             const auto restored = load_model_config(dir / "model.json");
             assert(restored.task == task && restored.scoring == model_config.scoring);
-            assert(restored.params.n_estimators == 2 && restored.params.n_jobs == 2);
-            assert(restored.params.random_state == 42 && !restored.params.bootstrap);
-            assert(!restored.params.max_depth && !restored.params.max_samples);
-            assert(restored.params.max_features.mode == FeatureMode::All);
+            const auto &params = std::get<RandomForestParams>(restored.params);
+            assert(params.n_estimators == 2 && params.n_jobs == 2);
+            assert(params.random_state == 42 && !params.bootstrap);
+            assert(!params.max_depth && !params.max_samples);
+            assert(params.max_features.mode == FeatureMode::All);
             const auto schema = make_schema(data, task, "target");
             Preprocessor prep(schema, {});
             prep.fit(data);
@@ -438,6 +444,252 @@ namespace
             model->fit(x.matrix, target);
             assert(model->predict(x.matrix) == target);
         }
+    }
+
+    void assert_mlp_params_equal(const MLPParams &a, const MLPParams &b)
+    {
+        assert(a.hidden_layers == b.hidden_layers && a.hidden_width == b.hidden_width);
+        assert(a.activation == b.activation && a.epochs == b.epochs);
+        assert(almost_equal(a.learning_rate, b.learning_rate));
+        assert(almost_equal(a.rho, b.rho) && almost_equal(a.epsilon, b.epsilon));
+        assert(a.random_state == b.random_state);
+    }
+
+    json mlp_json()
+    {
+        return json{
+            {"task", "regression"}, {"scoring", "mse"},
+            {"model", {{"type", "mlp"}, {"params", {
+                {"hidden_layers", 1}, {"hidden_width", 4}, {"activation", "sigmoid"},
+                {"epochs", 30}, {"learning_rate", 0.003}, {"rho", 0.8},
+                {"epsilon", 1e-7}, {"random_state", 19}}}}}};
+    }
+
+    void test_mlp_configs_and_factory(const std::filesystem::path &dir)
+    {
+        const auto source = mlp_json();
+        write_text(dir / "mlp.json", source.dump());
+        const auto config = load_model_config(dir / "mlp.json");
+        assert(config.task == Task::Regression && config.scoring == Metric::MSE);
+        const auto &params = std::get<MLPParams>(config.params);
+        assert(params.hidden_layers == 1 && params.hidden_width == 4);
+        assert(params.activation == Activation::Sigmoid && params.epochs == 30);
+        assert(almost_equal(params.learning_rate, 0.003) && almost_equal(params.rho, 0.8));
+        assert(params.epsilon == 1e-7 && params.random_state == 19);
+        for (auto activation : {Activation::ReLU, Activation::Sigmoid, Activation::Tanh})
+        {
+            auto changed = config;
+            std::get<MLPParams>(changed.params).activation = activation;
+            save_model_config(changed, dir / "mlp_roundtrip.json");
+            const auto restored = load_model_config(dir / "mlp_roundtrip.json");
+            assert(restored.task == changed.task && restored.scoring == changed.scoring);
+            assert_mlp_params_equal(std::get<MLPParams>(restored.params), std::get<MLPParams>(changed.params));
+            const auto saved = read_json(dir / "mlp_roundtrip.json");
+            assert(saved.at("model").at("type") == "mlp");
+            assert(saved.at("model").at("params").size() == 8);
+        }
+
+        auto defaults = source;
+        defaults["model"]["params"] = json::object();
+        write_text(dir / "mlp_defaults.json", defaults.dump());
+        const auto default_config = load_model_config(dir / "mlp_defaults.json");
+        const auto &p = std::get<MLPParams>(default_config.params);
+        assert(p.hidden_layers == 2 && p.hidden_width == 32 && p.epochs == 300);
+        assert(p.activation == Activation::Tanh && p.random_state == 42);
+        assert(p.learning_rate == 0.001 && p.rho == 0.9 && p.epsilon == 1e-8);
+        defaults["model"]["params"]["hidden_width"] = 7;
+        write_text(dir / "mlp_partial.json", defaults.dump());
+        auto expected_defaults = p;
+        expected_defaults.hidden_width = 7;
+        assert_mlp_params_equal(std::get<MLPParams>(load_model_config(dir / "mlp_partial.json").params), expected_defaults);
+
+        auto classification = source;
+        classification["task"] = "classification";
+        classification["scoring"] = "f1";
+        write_text(dir / "mlp_classification.json", classification.dump());
+        assert_throws<std::invalid_argument>([&] { load_model_config(dir / "mlp_classification.json"); });
+        auto bad_task = config;
+        bad_task.task = Task::Classification;
+        bad_task.scoring = Metric::F1;
+        assert_throws<std::invalid_argument>([&] { create_model(bad_task); });
+
+        for (const json &bad_params : std::vector<json>{
+                 {{"activation", "linear"}}, {{"activation", "unknown"}},
+                 {{"hidden_layers", 0}}, {{"hidden_width", -1}}, {{"epochs", 1.5}},
+                 {{"random_state", 4294967296ULL}}, {{"n_estimators", 2}}})
+        {
+            auto bad = source;
+            bad["model"]["params"] = bad_params;
+            write_text(dir / "mlp_bad.json", bad.dump());
+            assert_throws<std::invalid_argument>([&] { load_model_config(dir / "mlp_bad.json"); });
+        }
+
+        const auto data = small_regression();
+        const auto schema = make_schema(data, Task::Regression, "target");
+        Preprocessor prep(schema, {});
+        prep.fit(data);
+        const auto x = prep.transform(data);
+        const auto y = extract_target(data, schema);
+        auto model = create_model(config);
+        assert(model);
+        assert_throws<std::logic_error>([&] { model->predict(x.matrix); });
+        model->fit(x.matrix, y);
+        MLPRegressor direct(params);
+        direct.fit(x.matrix, y);
+        // Поведение фабрики проверяется через IModel, без определения динамического типа.
+        assert(model->predict(x.matrix) == direct.predict(x.matrix));
+    }
+
+    void test_mlp_grid_cv_and_csv(const std::filesystem::path &dir)
+    {
+        auto source = mlp_json();
+        source["cv"] = {{"n_splits", 2}, {"random_state", 17}};
+        source["search"] = {{"method", "grid"}, {"parameters", {
+            {"hidden_width", {{"start", 2}, {"stop", 4}, {"step", 2}}},
+            {"learning_rate", {{"start", 0.001}, {"stop", 0.003}, {"count", 2}, {"scale", "linear"}}}}}};
+        write_text(dir / "mlp_search.json", source.dump());
+        const auto search = load_search_config(dir / "mlp_search.json");
+        assert(search.n_splits == 2 && search.random_state == 17);
+        const auto candidates = generate_candidates(search);
+        assert(candidates.size() == 4);
+        std::set<std::pair<std::size_t, double>> combinations;
+        for (const auto &candidate : candidates)
+        {
+            const auto &p = std::get<MLPParams>(candidate.params);
+            combinations.emplace(p.hidden_width, p.learning_rate);
+            auto expected = std::get<MLPParams>(search.model.params);
+            expected.hidden_width = p.hidden_width;
+            expected.learning_rate = p.learning_rate;
+            assert_mlp_params_equal(p, expected);
+            assert(candidate.task == Task::Regression && candidate.scoring == Metric::MSE);
+        }
+        assert((combinations == std::set<std::pair<std::size_t, double>>{
+            {2, 0.001}, {2, 0.003}, {4, 0.001}, {4, 0.003}}));
+        for (const auto &name : {"hidden_width", "epochs", "unknown", "activation"})
+        {
+            auto bad = search;
+            bad.parameters = {{name, {std::int64_t(0)}}};
+            if (std::string(name) == "activation") bad.parameters = {{name, {std::string("linear")}}};
+            assert_throws<std::invalid_argument>([&] { generate_candidates(bad); });
+        }
+        const auto data = small_regression();
+        const auto schema = make_schema(data, Task::Regression, "target");
+        const auto y = extract_target(data, schema);
+        const auto folds = make_folds(y, Task::Regression, search.n_splits, search.random_state);
+        auto invalid_search = search;
+        invalid_search.parameters = {{"learning_rate", {0.0}}};
+        const auto invalid = generate_candidates(invalid_search).front();
+        const auto results = run_grid_search(data, schema, {}, {invalid, candidates.front()}, folds);
+        assert(results.size() == 2 && select_best_candidate(results) == 1);
+        assert(!results[0].mean && !results[0].stddev && results[0].fold_scores.empty());
+        assert(!results[0].invalid_reason.empty());
+        const auto &valid = results[1];
+        assert(valid.mean && valid.stddev && valid.invalid_reason.empty());
+        assert(valid.fold_scores.size() == folds.size());
+        for (std::size_t i = 0; i < folds.size(); ++i)
+        {
+            const auto train = data.select_rows(folds[i].train);
+            const auto holdout = data.select_rows(folds[i].holdout);
+            const auto fitted = train_model(train, schema, {}, candidates.front());
+            const auto predictions = predict_model(fitted, holdout);
+            const double expected = calculate_metric(Metric::MSE, extract_target(holdout, schema), predictions);
+            assert(almost_equal(valid.fold_scores[i], expected));
+        }
+        const double a = valid.fold_scores[0], b = valid.fold_scores[1];
+        assert(almost_equal(*valid.mean, (a + b) / 2));
+        assert(almost_equal(*valid.stddev, std::abs(a - b) / 2));
+        const auto repeat = cross_validate(data, schema, {}, candidates.front(), folds);
+        assert(repeat.fold_scores == valid.fold_scores);
+        for (const auto &bad_params : std::vector<MLPParams>{
+                 [] { MLPParams p; p.hidden_width = 0; return p; }(),
+                 [] { MLPParams p; p.hidden_layers = 0; return p; }(),
+                 [] { MLPParams p; p.epochs = 0; return p; }(),
+                 [] { MLPParams p; p.rho = 1; return p; }(),
+                 [] { MLPParams p; p.epsilon = 0; return p; }(),
+                 [] { MLPParams p; p.activation = Activation::Linear; return p; }(),
+                 [] { MLPParams p; p.learning_rate = std::numeric_limits<double>::quiet_NaN(); return p; }()})
+        {
+            auto bad = search.model;
+            bad.params = bad_params;
+            const auto rejected = cross_validate(data, schema, {}, bad, folds);
+            assert(!rejected.mean && !rejected.stddev && rejected.fold_scores.empty());
+            assert(!rejected.invalid_reason.empty());
+        }
+        save_search_results(results, folds.size(), dir / "mlp_cv.csv");
+        const auto table = load_dataset(dir / "mlp_cv.csv");
+        assert(table.get_num_rows() == 2);
+        assert((table.get_feature_names() == std::vector<std::string>{
+            "candidate_id", "task", "scoring", "hidden_layers", "hidden_width", "activation",
+            "epochs", "learning_rate", "rho", "epsilon", "random_state", "fold_1", "fold_2",
+            "mean", "stddev", "valid", "invalid_reason"}));
+        const auto &p = std::get<MLPParams>(valid.config.params);
+        assert(number_at(table, "candidate_id", 1) == 1);
+        assert(category_at(table, "task", 1) == "regression" && category_at(table, "scoring", 1) == "mse");
+        assert(number_at(table, "hidden_layers", 1) == p.hidden_layers);
+        assert(number_at(table, "hidden_width", 1) == p.hidden_width);
+        assert(category_at(table, "activation", 1) == "sigmoid");
+        assert(number_at(table, "epochs", 1) == p.epochs);
+        assert(almost_equal(number_at(table, "learning_rate", 1), p.learning_rate));
+        assert(almost_equal(number_at(table, "rho", 1), p.rho));
+        assert(number_at(table, "epsilon", 1) == p.epsilon);
+        assert(number_at(table, "random_state", 1) == p.random_state);
+        assert(almost_equal(number_at(table, "fold_1", 1), a));
+        assert(almost_equal(number_at(table, "fold_2", 1), b));
+        assert(almost_equal(number_at(table, "mean", 1), *valid.mean));
+        assert(almost_equal(number_at(table, "stddev", 1), *valid.stddev));
+        assert(category_at(table, "valid", 0) == "false" && category_at(table, "valid", 1) == "true");
+        assert(category_at(table, "invalid_reason", 0) == results[0].invalid_reason);
+        for (const auto &name : {"mean", "stddev", "fold_1", "fold_2"})
+            assert(!std::get<NumericColumn>(table.get_columns().at(name)).values.at(0));
+    }
+
+    void test_mlp_grid_search_divergence()
+    {
+        Dataset data;
+        data.add_column("x", numbers({0, 0, 0, 0}));
+        data.add_column("target", numbers({2, 2, 2, 2}));
+        const auto schema = make_schema(data, Task::Regression, "target");
+        const std::vector<RowSplit> folds{{{0, 1}, {2, 3}}, {{2, 3}, {0, 1}}};
+        MLPParams params;
+        params.hidden_layers = 1;
+        params.hidden_width = 1;
+        params.activation = Activation::ReLU;
+        params.epochs = 2;
+        params.random_state = 42;
+        params.learning_rate = std::numeric_limits<double>::max();
+        ModelConfig divergent;
+        divergent.task = Task::Regression;
+        divergent.scoring = Metric::MSE;
+        divergent.params = params;
+        auto successful = divergent;
+        std::get<MLPParams>(successful.params).learning_rate = 0.001;
+
+        // После преобразования нулевые признаки остаются нулевыми. При ReLU
+        // скрытые градиенты равны нулю, а выходное смещение имеет градиент -4.
+        // Чрезмерный шаг вызывает переполнение независимо от seed и порядка строк.
+        std::string reason;
+        try { train_model(data.select_rows(folds[0].train), schema, {}, divergent); }
+        catch (const NumericalDivergence &e) { reason = e.what(); }
+        assert(!reason.empty());
+        assert(reason.find("параметра") != std::string::npos);
+
+        const auto results = run_grid_search(data, schema, {}, {divergent, successful}, folds);
+        assert(results.size() == 2);
+        const auto &rejected = results[0];
+        assert(!rejected.mean && !rejected.stddev && rejected.fold_scores.empty());
+        assert(rejected.invalid_reason.find("Fold 1:") != std::string::npos);
+        assert(rejected.invalid_reason.find("Численная расходимость") != std::string::npos);
+        assert(rejected.invalid_reason.find(reason) != std::string::npos);
+        const auto &valid = results[1];
+        assert(valid.invalid_reason.empty());
+        assert(valid.mean && std::isfinite(*valid.mean));
+        assert(valid.stddev && std::isfinite(*valid.stddev));
+        assert(valid.fold_scores.size() == folds.size());
+        for (double score : valid.fold_scores) assert(std::isfinite(score));
+        const auto direct = cross_validate(data, schema, {}, successful, folds);
+        assert(valid.fold_scores == direct.fold_scores && valid.mean == direct.mean);
+        assert(select_best_candidate(results) == 1);
+        assert_throws<std::runtime_error>([&] { select_best_candidate({rejected}); });
     }
 
     void test_selection_and_cv(const std::filesystem::path &dir)
@@ -455,14 +707,14 @@ namespace
         const auto data = small_regression();
         const auto schema = make_schema(data, Task::Regression, "target");
         auto config = small_config();
-        config.params.min_samples_leaf = 10; // Средние листьев: 1.5 и 6.
+        std::get<RandomForestParams>(config.params).min_samples_leaf = 10; // Средние листьев: 1.5 и 6.
         const std::vector<RowSplit> folds{{{0, 1, 2, 3}, {4, 5}}, {{4, 5}, {0, 1, 2, 3}}};
         const auto result = cross_validate(data, schema, {}, config, folds);
         assert(result.fold_scores == std::vector<double>({20.25, 27}));
         assert(result.mean == 23.625 && result.stddev == 3.375 && result.invalid_reason.empty());
         auto incompatible = config;
-        incompatible.params.bootstrap = true;
-        incompatible.params.max_samples = 3; // Допустим в первом фолде, но не во втором.
+        std::get<RandomForestParams>(incompatible.params).bootstrap = true;
+        std::get<RandomForestParams>(incompatible.params).max_samples = 3; // Допустим в первом фолде, но не во втором.
         const auto partial = cross_validate(data, schema, {}, incompatible, folds);
         assert(partial.fold_scores.size() == 1 && !partial.mean && !partial.stddev);
         assert(!partial.invalid_reason.empty());
@@ -470,9 +722,9 @@ namespace
         assert(select_best_candidate(results) == 1);
         save_search_results(results, 2, dir / "cv.csv");
         save_model_config(results[1].config, dir / "best.json");
-        assert(load_model_config(dir / "best.json").params.min_samples_leaf == 10);
+        assert(std::get<RandomForestParams>(load_model_config(dir / "best.json").params).min_samples_leaf == 10);
         incompatible = config;
-        incompatible.params.max_features = {FeatureMode::Count, 2};
+        std::get<RandomForestParams>(incompatible.params).max_features = {FeatureMode::Count, 2};
         const auto no_features = cross_validate(data, schema, {}, incompatible, folds);
         assert(!no_features.mean && !no_features.invalid_reason.empty());
         assert_throws<std::runtime_error>([&] { select_best_candidate({no_features, partial}); });
@@ -486,9 +738,9 @@ namespace
         const auto y = extract_target(data, schema);
         const auto shared = make_folds(y, Task::Regression, 2, 17);
         auto deep = small_config();
-        deep.params.bootstrap = true;
+        std::get<RandomForestParams>(deep.params).bootstrap = true;
         auto shallow = deep;
-        shallow.params.max_depth = 2;
+        std::get<RandomForestParams>(shallow.params).max_depth = 2;
         const auto both = run_grid_search(data, schema, {}, {deep, shallow}, shared);
         const auto repeat = run_grid_search(data, schema, {}, {deep, shallow}, shared);
         for (std::size_t i = 0; i < 2; ++i)
@@ -552,11 +804,11 @@ namespace
                 assert(number_at(predictions, "y_pred", i) == expected[i]);
             }
 
-            config.params.bootstrap = true;
+            std::get<RandomForestParams>(config.params).bootstrap = true;
             const auto parallel = train_model(train, schema, {}, config);
             const auto repeat = train_model(train, schema, {}, config);
             assert(predict_model(parallel, test) == predict_model(repeat, test));
-            config.params.n_jobs = 1;
+            std::get<RandomForestParams>(config.params).n_jobs = 1;
             const auto serial = train_model(train, schema, {}, config);
             assert(predict_model(parallel, test) == predict_model(serial, test));
         }
@@ -939,6 +1191,9 @@ int main(int argc, char **argv)
     test_metrics();
     test_ranges_configs_and_factory(dir);
     test_selection_and_cv(dir);
+    test_mlp_configs_and_factory(dir);
+    test_mlp_grid_cv_and_csv(dir);
+    test_mlp_grid_search_divergence();
 
     // evaluate_model: обученные объекты, перестановки и воспроизводимость.
     test_final_training_and_predictions(dir);

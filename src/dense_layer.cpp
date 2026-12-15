@@ -1,4 +1,6 @@
 #include "dense_layer.hpp"
+#include "rmsprop.hpp"
+#include "numerical_divergence.hpp"
 
 #include <cmath>
 #include <stdexcept>
@@ -58,7 +60,19 @@ std::vector<double> DenseLayer::forward(
             sum += weights_(i, j) * input[j];
         }
 
+        if (!std::isfinite(sum))
+        {
+            throw NumericalDivergence(
+                "Получена неконечная взвешенная сумма");
+        }
+
         result[i] = activate(sum, activation_);
+
+        if (!std::isfinite(result[i]))
+        {
+            throw NumericalDivergence(
+                "Получено неконечное значение активации");
+        }
     }
 
     return result;
@@ -90,7 +104,14 @@ LayerGradients DenseLayer::backward(
     for (std::size_t i = 0; i < weights_.rows(); ++i)
     {
         double delta = output_gradients[i] *
-                       activation_derivative_from_output(output[i], activation_);
+                       activation_derivative_from_output(
+                           output[i], activation_);
+
+        if (!std::isfinite(delta))
+        {
+            throw NumericalDivergence(
+                "Получено неконечное значение delta");
+        }
 
         result.biases[i] = delta;
 
@@ -99,7 +120,26 @@ LayerGradients DenseLayer::backward(
             result.weights(i, j) = delta * input[j];
 
             result.input[j] += weights_(i, j) * delta;
+
+            if (!std::isfinite(result.weights(i, j)) ||
+                !std::isfinite(result.input[j]))
+            {
+                throw NumericalDivergence(
+                    "Получено неконечное значение градиента");
+            }
         }
     }
+
     return result;
+}
+
+void DenseLayer::apply_gradients(
+    const LayerGradients &gradients,
+    RMSprop &optimizer)
+{
+    optimizer.step(
+        weights_,
+        biases_,
+        gradients.weights,
+        gradients.biases);
 }

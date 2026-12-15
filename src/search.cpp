@@ -1,5 +1,6 @@
 #include "search.hpp"
 #include "dataset_schema.hpp"
+#include "activation.hpp"
 
 #include <optional>
 #include <stdexcept>
@@ -7,6 +8,7 @@
 #include <iomanip>
 #include <limits>
 #include <locale>
+#include <variant>
 
 std::vector<CVResult> run_grid_search(
     const Dataset &train,
@@ -133,8 +135,26 @@ void save_search_results(
     std::size_t n_splits,
     const std::filesystem::path &filepath)
 {
-    std::ofstream file(filepath);
+    const bool is_mlp =
+        !results.empty() &&
+        std::holds_alternative<MLPParams>(
+            results.front().config.params);
 
+    for (const auto &result : results)
+    {
+        const auto &params = result.config.params;
+
+        if ((is_mlp &&
+             !std::holds_alternative<MLPParams>(params)) ||
+            (!is_mlp &&
+             !std::holds_alternative<RandomForestParams>(params)))
+        {
+            throw std::invalid_argument(
+                "Результаты поиска содержат разные типы моделей");
+        }
+    }
+
+    std::ofstream file(filepath);
     if (!file.is_open())
     {
         throw std::runtime_error(
@@ -146,11 +166,20 @@ void save_search_results(
     file << std::setprecision(
         std::numeric_limits<double>::max_digits10);
 
-    file << "candidate_id,task,scoring,"
-         << "n_estimators,bootstrap,max_samples,"
-         << "max_features,max_depth,"
-         << "min_samples_split,min_samples_leaf,"
-         << "random_state,n_jobs";
+    file << "candidate_id,task,scoring,";
+
+    if (is_mlp)
+    {
+        file << "hidden_layers,hidden_width,activation,"
+             << "epochs,learning_rate,rho,epsilon,random_state";
+    }
+    else
+    {
+        file << "n_estimators,bootstrap,max_samples,"
+             << "max_features,max_depth,"
+             << "min_samples_split,min_samples_leaf,"
+             << "random_state,n_jobs";
+    }
 
     for (std::size_t i = 0; i < n_splits; ++i)
     {
@@ -162,38 +191,59 @@ void save_search_results(
     for (std::size_t i = 0; i < results.size(); ++i)
     {
         const auto &result = results[i];
-        const auto &params = result.config.params;
 
         file << i << ','
              << task_to_string(result.config.task) << ','
              << metric_to_string(result.config.scoring) << ','
-             << params.n_estimators << ','
-             << std::boolalpha << params.bootstrap << ',';
+             << std::boolalpha;
 
-        if (params.max_samples.has_value())
-            file << *params.max_samples;
+        if (const auto *p =
+                std::get_if<RandomForestParams>(&result.config.params))
+        {
+            file << p->n_estimators << ','
+                 << p->bootstrap << ',';
+
+            if (p->max_samples.has_value())
+                file << *p->max_samples;
+            else
+                file << "null";
+
+            file << ','
+                 << max_features_to_string(p->max_features)
+                 << ',';
+
+            if (p->max_depth.has_value())
+                file << *p->max_depth;
+            else
+                file << "null";
+
+            file << ','
+                 << p->min_samples_split << ','
+                 << p->min_samples_leaf << ','
+                 << p->random_state << ','
+                 << p->n_jobs;
+        }
+        else if (const auto *p =
+                     std::get_if<MLPParams>(&result.config.params))
+        {
+            file << p->hidden_layers << ','
+                 << p->hidden_width << ','
+                 << activation_to_string(p->activation) << ','
+                 << p->epochs << ','
+                 << p->learning_rate << ','
+                 << p->rho << ','
+                 << p->epsilon << ','
+                 << p->random_state;
+        }
         else
-            file << "null";
-
-        file << ','
-             << max_features_to_string(params.max_features)
-             << ',';
-
-        if (params.max_depth.has_value())
-            file << *params.max_depth;
-        else
-            file << "null";
-
-        file << ','
-             << params.min_samples_split << ','
-             << params.min_samples_leaf << ','
-             << params.random_state << ','
-             << params.n_jobs;
+        {
+            throw std::logic_error(
+                "Недопустимое состояние параметров модели");
+        }
 
         for (std::size_t f = 0; f < n_splits; ++f)
         {
             file << ',';
-
             if (f < result.fold_scores.size())
             {
                 file << result.fold_scores[f];

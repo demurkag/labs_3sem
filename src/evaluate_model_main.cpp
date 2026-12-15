@@ -84,7 +84,7 @@ int main(int argc, char **argv)
     {
         cxxopts::Options options(
             "evaluate_model",
-            "Итоговая оценка случайного леса");
+            "Итоговая оценка модели");
 
         options.add_options()("train",
                               "Обучающая выборка",

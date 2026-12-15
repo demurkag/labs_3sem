@@ -1,0 +1,33 @@
+{
+    "task": "regression",
+    "scoring": "mse",
+    "model": {
+        "type": "mlp",
+        "params": {
+            "hidden_layers": 2,
+            "hidden_width": 32,
+            "activation": "tanh",
+            "epochs": 100,
+            "learning_rate": 0.001,
+            "rho": 0.9,
+            "epsilon": 1e-8,
+            "random_state": 42
+        }
+    },
+    "cv": {
+        "n_splits": 3,
+        "random_state": 17
+    },
+    "search": {
+        "method": "grid",
+        "parameters": {
+            "learning_rate": {
+                "values": [
+                    0.0001,
+                    0.001,
+                    0.01
+                ]
+            }
+        }
+    }
+}

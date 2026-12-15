@@ -30,6 +30,8 @@ add_library(core STATIC
     src/feature_importance.cpp
     src/activation.cpp
     src/dense_layer.cpp
+    src/rmsprop.cpp 
+    src/mlp_regressor.cpp
 )
 
 target_include_directories(core
@@ -130,6 +132,10 @@ target_compile_options(evaluate_model PRIVATE
     -Wextra
 )
 
+# Курсовая
+add_executable(coursework src/coursework_main.cpp)
+target_link_libraries(coursework PRIVATE core)
+
 # Тесты
 add_executable(tests
     tests/tests.cpp
@@ -155,16 +161,21 @@ target_link_libraries(test_lab5 PRIVATE core)
 target_compile_options(test_lab5 PRIVATE -Wall -Wextra)
 target_include_directories(test_lab5 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 
+add_executable(test_mlp tests/test_mlp.cpp)
+target_link_libraries(test_mlp PRIVATE core)
+target_compile_options(test_mlp PRIVATE -Wall -Wextra)
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(tests PRIVATE -UNDEBUG)
     target_compile_options(test_decision_stump PRIVATE -UNDEBUG)
     target_compile_options(test_cart PRIVATE -UNDEBUG)
     target_compile_options(test_random_forest PRIVATE -UNDEBUG)
     target_compile_options(test_lab5 PRIVATE -UNDEBUG)
+    target_compile_options(test_mlp PRIVATE -UNDEBUG)
 endif()
 
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-    foreach(target core app lab2 lab2_gini lab2_variance lab3 lab4 tests test_decision_stump test_cart test_random_forest prepare_data tune_model evaluate_model test_lab5)
+    foreach(target core app lab2 lab2_gini lab2_variance lab3 lab4 tests test_decision_stump test_cart test_random_forest prepare_data tune_model evaluate_model test_lab5 test_mlp coursework)
         target_compile_options(${target} PRIVATE
             -fsanitize=address,undefined
             -fno-omit-frame-pointer
@@ -181,6 +192,7 @@ add_test(NAME decision_stump COMMAND test_decision_stump)
 add_test(NAME cart COMMAND test_cart)
 add_test(NAME random_forest COMMAND test_random_forest)
 add_test(NAME lab5 COMMAND test_lab5)
+add_test(NAME mlp COMMAND test_mlp)
 
 # Документация не входит в обычную сборку и не требует Graphviz.
 find_package(Doxygen QUIET)

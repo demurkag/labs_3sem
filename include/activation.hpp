@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 /**
  * @brief Тип функции активации.
  */
@@ -28,3 +30,8 @@ double activate(double x, Activation activation);
  */
 double activation_derivative_from_output(
     double a, Activation activation);
+
+/**
+ * @brief Преобразует тип функции активации в строку.
+ */
+std::string activation_to_string(Activation activation);
